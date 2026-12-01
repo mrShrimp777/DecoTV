@@ -38,7 +38,7 @@ jobs:
             -t decotv-custom:verified .
           docker save decotv-custom:verified -o "${RUNNER_TEMP}/decotv.tar"
       - uses: actions/upload-artifact@v4
-        if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+        if: github.event_name == 'push'
         with:
           name: verified-image
           path: ${{ runner.temp }}/decotv.tar
