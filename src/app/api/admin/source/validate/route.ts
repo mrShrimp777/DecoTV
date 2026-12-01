@@ -3,6 +3,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { verifyApiAuth } from '@/lib/auth';
+import { fetchSourceApi } from '@/lib/cf-api-proxy';
 import { API_CONFIG, ApiSite, getConfig } from '@/lib/config';
 
 export const runtime = 'nodejs';
@@ -60,7 +61,7 @@ async function validateSource(
   const timeoutId = setTimeout(() => controller.abort(), VALIDATION_TIMEOUT_MS);
 
   try {
-    const response = await fetch(buildSearchUrl(site.api, searchKeyword), {
+    const response = await fetchSourceApi(buildSearchUrl(site.api, searchKeyword), {
       cache: 'no-store',
       headers: API_CONFIG.search.headers,
       signal: controller.signal,

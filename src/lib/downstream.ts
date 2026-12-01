@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { fetchSourceApi } from '@/lib/cf-api-proxy';
 import { API_CONFIG, ApiSite, getConfig } from '@/lib/config';
 import { getCachedSearchPage, setCachedSearchPage } from '@/lib/search-cache';
 import { SearchResult } from '@/lib/types';
@@ -138,12 +139,10 @@ async function searchWithCache(
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch(url, {
+    const response = await fetchSourceApi(url, {
       headers: API_CONFIG.search.headers,
       signal: controller.signal,
     });
-
-    clearTimeout(timeoutId);
 
     if (!response.ok) {
       if (response.status === 403) {
@@ -184,7 +183,6 @@ async function searchWithCache(
     }
     return { results, pageCount };
   } catch (error: any) {
-    clearTimeout(timeoutId);
     // 识别被 AbortController 中止（超时）
     const aborted =
       error?.name === 'AbortError' ||
@@ -196,6 +194,8 @@ async function searchWithCache(
       }
     }
     return { results: [] };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -206,8 +206,10 @@ export async function searchFromApi(
 ): Promise<SearchResult[]> {
   try {
     const apiBaseUrl = apiSite.api;
-    const apiUrl =
-      apiBaseUrl + API_CONFIG.search.path + encodeURIComponent(query);
+    const apiUrl = buildApiUrl(
+      apiBaseUrl,
+      API_CONFIG.search.path + encodeURIComponent(query),
+    );
 
     // 使用新的缓存搜索函数处理第一页
     const firstPageResult = await searchWithCache(
@@ -234,11 +236,12 @@ export async function searchFromApi(
       const additionalPagePromises = [];
 
       for (let page = 2; page <= pagesToFetch + 1; page++) {
-        const pageUrl =
-          apiBaseUrl +
+        const pageUrl = buildApiUrl(
+          apiBaseUrl,
           API_CONFIG.search.pagePath
             .replace('{query}', encodeURIComponent(query))
-            .replace('{page}', page.toString());
+            .replace('{page}', page.toString()),
+        );
 
         const pagePromise = (async () => {
           // 使用新的缓存搜索函数处理分页
@@ -277,7 +280,12 @@ export async function searchFromApi(
 const M3U8_PATTERN = /(https?:\/\/[^"'\s]+?\.m3u8[^\s"']*)/gi;
 
 function buildApiUrl(apiBaseUrl: string, query: string): string {
-  return `${apiBaseUrl}${apiBaseUrl.includes('?') ? '&' : '?'}${query}`;
+  const url = new URL(apiBaseUrl);
+  for (const [name, value] of new URLSearchParams(query)) {
+    url.searchParams.set(name, value);
+  }
+  url.hash = '';
+  return url.href;
 }
 
 async function fetchDetailJson(detailUrl: string): Promise<any> {
@@ -285,7 +293,7 @@ async function fetchDetailJson(detailUrl: string): Promise<any> {
   const timeoutId = setTimeout(() => controller.abort(), 10000);
 
   try {
-    const response = await fetch(detailUrl, {
+    const response = await fetchSourceApi(detailUrl, {
       headers: API_CONFIG.detail.headers,
       signal: controller.signal,
     });
@@ -362,15 +370,10 @@ async function handleSpecialSourceDetail(
 ): Promise<SearchResult> {
   const detailUrl = `${apiSite.detail}/index.php/vod/detail/id/${id}.html`;
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10000);
-
-  const response = await fetch(detailUrl, {
+  const response = await fetchSourceApi(detailUrl, {
     headers: API_CONFIG.detail.headers,
-    signal: controller.signal,
+    signal: AbortSignal.timeout(10000),
   });
-
-  clearTimeout(timeoutId);
 
   if (!response.ok) {
     throw new Error(`详情页请求失败: ${response.status}`);

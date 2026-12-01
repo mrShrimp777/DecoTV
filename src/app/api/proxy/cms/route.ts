@@ -3,16 +3,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { resolveAdultFilter } from '@/lib/adult-filter';
+import { fetchSourceApi, isCfApiProxyEnabled } from '@/lib/cf-api-proxy';
 import { getConfig } from '@/lib/config';
+import { fetchWithValidatedRedirects } from '@/lib/proxy-security';
 
 export const runtime = 'nodejs';
 export const fetchCache = 'force-no-store';
 
-const ALLOWED_PATTERNS = [
-  /\?ac=class/i,
-  /\?ac=list/i,
-  /\?ac=videolist/i,
-  /\?ac=detail/i,
+const ALLOWED_ACTIONS = new Set(['class', 'list', 'videolist', 'detail']);
+const ALLOWED_PATHS = [
   /\/api\.php/i,
   /\/provide\/vod/i,
   /\/api\/vod/i,
@@ -109,23 +108,19 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  let decodedUrl: string;
+  let target: URL;
   try {
-    decodedUrl = decodeURIComponent(targetUrl);
-  } catch (error) {
-    return NextResponse.json(
-      {
-        error: 'Failed to decode target url',
-        code: 'DECODE_ERROR',
-        details: String(error),
-      },
-      { status: 400 },
-    );
+    target = new URL(targetUrl);
+    if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password) {
+      throw new Error('Invalid CMS URL');
+    }
+  } catch {
+    return NextResponse.json({ error: 'Invalid CMS URL' }, { status: 400 });
   }
-
-  const isAllowed = ALLOWED_PATTERNS.some((pattern) =>
-    pattern.test(decodedUrl),
-  );
+  const decodedUrl = target.href;
+  const isAllowed =
+    ALLOWED_ACTIONS.has((target.searchParams.get('ac') || '').toLowerCase()) ||
+    ALLOWED_PATHS.some((pattern) => pattern.test(target.pathname));
   if (!isAllowed) {
     console.warn('[CMS Proxy] 🚫 Blocked by allowlist:', decodedUrl);
     return NextResponse.json(
@@ -195,33 +190,43 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  console.log('[CMS Proxy] 📡 Fetching:', decodedUrl);
-
   try {
-    let origin = '';
-    try {
-      origin = new URL(decodedUrl).origin;
-    } catch {
-      origin = '';
-    }
-
-    const headers: Record<string, string> = { ...BROWSER_HEADERS };
-    if (origin) {
-      headers.Referer = `${origin}/`;
-      headers.Origin = origin;
-    }
+    const headers = {
+      ...BROWSER_HEADERS,
+      Referer: target.origin + '/',
+      Origin: target.origin,
+    };
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 20_000);
 
     try {
-      const response = await fetch(decodedUrl, {
-        method: 'GET',
+      const options = {
         headers,
         signal: controller.signal,
-        cache: 'no-store',
+        cache: 'no-store' as const,
+      };
+      const isConfiguredApi = (config?.SourceConfig || []).some((source) => {
+        try {
+          const configured = new URL(source.api);
+          return (configured.origin === target.origin &&
+            configured.pathname.replace(/\/$/, '') === target.pathname.replace(/\/$/, ''));
+        } catch {
+          return false;
+        }
       });
-      clearTimeout(timeoutId);
+      const fallback = async () => {
+        const result = await fetchWithValidatedRedirects(decodedUrl, options, {
+          timeoutMs: 20000,
+          maxRedirects: 0,
+        });
+        return result;
+      };
+      const response = await fetchSourceApi(
+        decodedUrl,
+        options,
+        !isCfApiProxyEnabled() ? undefined : isConfiguredApi ? fallback : null,
+      );
 
       if (!response.ok) {
         const errorText = await response.text().catch(() => '');
@@ -267,9 +272,8 @@ export async function GET(request: NextRequest) {
           },
         });
       }
-    } catch (fetchError) {
+    } finally {
       clearTimeout(timeoutId);
-      throw fetchError;
     }
   } catch (error) {
     const elapsed = Date.now() - startTime;

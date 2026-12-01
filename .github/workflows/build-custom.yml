@@ -1,0 +1,72 @@
+name: DecoTV custom amd64
+
+on:
+  pull_request:
+    branches: [custom]
+  push:
+    branches: [custom, feature/cf-api-proxy]
+    tags: ['v*-cf.*']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify source
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm test --runInBand
+          node --test tests/cf-api-proxy.test.mjs
+          for script in scripts/{backup,deploy,healthcheck,rollback}.sh; do bash -n "$script"; done
+      - name: Build amd64 image
+        run: |
+          docker build --platform linux/amd64 \
+            --build-arg "BUILD_TIMESTAMP=$(TZ=Asia/Shanghai date +%Y%m%d%H%M%S)" \
+            --build-arg "GIT_COMMIT_SHA=$GITHUB_SHA" \
+            --build-arg "GIT_COMMIT_DATE=$(git show -s --format=%cI HEAD)" \
+            --build-arg "GIT_REF_NAME=$GITHUB_REF_NAME" \
+            -t decotv-custom:verified .
+          docker save decotv-custom:verified -o "${RUNNER_TEMP}/decotv.tar"
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+        with:
+          name: verified-image
+          path: ${{ runner.temp }}/decotv.tar
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-image
+          path: ${{ runner.temp }}
+      - name: Publish verified image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-cf\.[0-9]+$ ]]
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/decotv-custom"
+          docker load -i "${RUNNER_TEMP}/decotv.tar"
+          echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for tag in "sha-$GITHUB_SHA" "$GITHUB_REF_NAME"; do
+            docker tag decotv-custom:verified "$image:$tag"
+            docker push "$image:$tag"
+          done

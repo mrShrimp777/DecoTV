@@ -1,0 +1,14 @@
+# Isolated test stack. Supply a dedicated env file and database clone if required.
+services:
+  decotv:
+    image: ${DECOTV_IMAGE:?Set DECOTV_IMAGE to a tested image}
+    ports:
+      - "127.0.0.1:${DECOTV_PORT:-3300}:3000"
+    env_file:
+      - ${DECOTV_RUNTIME_ENV:-.env.test}
+    volumes:
+      - downloads:/app/.cache/ffmpeg-downloads
+    restart: unless-stopped
+
+volumes:
+  downloads:
